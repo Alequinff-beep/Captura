@@ -11,6 +11,18 @@ Para cada requisição você vê:
 - copiar como **cURL**, compartilhar tudo em texto e **exportar HAR** (abre no Chrome DevTools, Charles ou Reqable)
 - geração do **certificado CA** e atalho para instalá-lo nas Configurações do Android
 
+### Novidades da versão 1.1
+- **Repetir requisição** com um toque e **Editar e reenviar**: muda o método, a URL, os headers, os cookies e o corpo. Também dá para criar uma **requisição nova** do zero (botão +).
+- **Filtros por tipo** (API/JSON, Documento, Script, CSS, Imagem, Mídia, Erros), com contador em cada um.
+- **Busca** em URL, status, headers e cookies. Por exemplo, procure o nome de um cookie ou um token.
+- **Regras de hosts**:
+  - **Bloquear:** o app responde 403 e nada chega ao servidor.
+  - **Não descriptografar:** o HTTPS passa direto, sem ser lido.
+- **Pausar gravação:** o Chrome continua funcionando, mas nada novo entra na lista.
+- **Estatísticas:** total baixado e enviado, tempo médio, status, tipos e hosts mais acessados. Tocar em um host filtra a lista.
+- **Copiar como** cURL, fetch (JavaScript), Python (requests), requisição/resposta HTTP bruta ou só o corpo.
+- O HAR exporta só a lista filtrada, e o app pede confirmação antes de limpar a lista.
+
 > Use somente no seu próprio aparelho e em tráfego que você tem direito de inspecionar.
 
 ## Como funciona
@@ -58,7 +70,7 @@ Requisitos: Android 10 ou superior.
 - WebSocket: o handshake (headers e cookies) é registrado e os frames são repassados, mas não são decodificados.
 - Os corpos são guardados até 8 MB por requisição e a lista mantém as últimas 3000 requisições, tudo só na memória.
 - Se você ligar "todos os apps", os apps que não confiam em CAs do usuário vão falhar no HTTPS enquanto a captura estiver ativa.
-- Breakpoints e reescrita de requisições ainda não existem. Eles são o próximo passo natural.
+- Breakpoints (pausar uma requisição ao vivo para editar) ainda não existem.
 
 ## Estrutura
 

@@ -38,6 +38,86 @@ object Exporters {
         return sb.toString()
     }
 
+    private val SKIP_CODE = setOf("content-length", "host", "connection", "proxy-connection", "accept-encoding")
+
+    /** String entre aspas duplas, válida em JavaScript e Python. */
+    private fun dq(s: String): String {
+        val sb = StringBuilder("\"")
+        for (c in s) {
+            when (c) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> sb.append(c)
+            }
+        }
+        return sb.append('"').toString()
+    }
+
+    private fun requestBodyText(e: HttpExchange): String? {
+        if (e.requestBody.isEmpty()) return null
+        val ct = e.requestHeader("Content-Type")
+        return if (BodyDecoder.isText(ct, e.requestBody)) String(e.requestBody, BodyDecoder.charset(ct)) else null
+    }
+
+    fun toFetch(e: HttpExchange): String {
+        val headers = e.requestHeaders.filter { it.first.lowercase(Locale.ROOT) !in SKIP_CODE }
+        val sb = StringBuilder("const resposta = await fetch(").append(dq(e.url)).append(", {\n")
+        sb.append("  method: ").append(dq(e.method)).append(",\n")
+        sb.append("  headers: {\n")
+        sb.append(headers.joinToString(",\n") { (n, v) -> "    ${dq(n)}: ${dq(v)}" })
+        sb.append("\n  },\n")
+        requestBodyText(e)?.let { sb.append("  body: ").append(dq(it)).append(",\n") }
+        if (e.requestBody.isNotEmpty() && requestBodyText(e) == null) sb.append("  // corpo binário de ${e.requestBody.size} bytes omitido\n")
+        sb.append("  redirect: \"manual\",\n});\n")
+        sb.append("console.log(resposta.status, await resposta.text());")
+        return sb.toString()
+    }
+
+    fun toPython(e: HttpExchange): String {
+        val headers = e.requestHeaders.filter { it.first.lowercase(Locale.ROOT) !in SKIP_CODE }
+        val sb = StringBuilder("import requests\n\n")
+        sb.append("headers = {\n")
+        headers.forEach { (n, v) -> sb.append("    ").append(dq(n)).append(": ").append(dq(v)).append(",\n") }
+        sb.append("}\n\n")
+        val body = requestBodyText(e)
+        if (body != null) sb.append("data = ").append(dq(body)).append("\n\n")
+        sb.append("resposta = requests.request(\n")
+        sb.append("    ").append(dq(e.method)).append(",\n")
+        sb.append("    ").append(dq(e.url)).append(",\n")
+        sb.append("    headers=headers,\n")
+        if (body != null) sb.append("    data=data.encode(\"utf-8\"),\n")
+        sb.append("    allow_redirects=False,\n)\n")
+        if (e.requestBody.isNotEmpty() && body == null) sb.append("# corpo binário de ${e.requestBody.size} bytes omitido\n")
+        sb.append("print(resposta.status_code)\nprint(resposta.text)")
+        return sb.toString()
+    }
+
+    /** Requisição como o Chrome enviou, no formato HTTP/1.1. */
+    fun toRawRequest(e: HttpExchange): String {
+        val sb = StringBuilder()
+        sb.append(e.method).append(' ').append(e.path.ifEmpty { "/" }).append(' ').append(e.requestProtocol).append("\r\n")
+        e.requestHeaders.forEach { (n, v) -> sb.append(n).append(": ").append(v).append("\r\n") }
+        sb.append("\r\n")
+        requestBodyText(e)?.let { sb.append(it) }
+        return sb.toString()
+    }
+
+    fun toRawResponse(e: HttpExchange): String {
+        if (e.status == null) return e.error ?: "(sem resposta)"
+        val sb = StringBuilder()
+        sb.append(e.responseProtocol).append(' ').append(e.status).append(' ').append(e.statusMessage).append("\r\n")
+        e.responseHeaders.forEach { (n, v) -> sb.append(n).append(": ").append(v).append("\r\n") }
+        sb.append("\r\n")
+        sb.append(responseBodyText(e))
+        return sb.toString()
+    }
+
+    fun responseBodyText(e: HttpExchange, max: Int = 1_000_000): String =
+        bodyText(e.responseBody, e.responseHeader("Content-Type"), e.responseHeader("Content-Encoding"), max)
+
     /** Texto completo (requisição + resposta) para compartilhar. */
     fun toText(e: HttpExchange, maxBody: Int = 200_000): String {
         val sb = StringBuilder()

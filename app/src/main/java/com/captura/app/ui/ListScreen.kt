@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -34,6 +36,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,9 +67,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.captura.app.cert.CertManager
+import com.captura.app.data.Classify
 import com.captura.app.data.DownloadsSaver
 import com.captura.app.data.Exporters
 import com.captura.app.data.HttpExchange
+import com.captura.app.data.ResourceType
+import com.captura.app.data.Settings
 import com.captura.app.data.TrafficStore
 import com.captura.app.vpn.CaptureVpnService
 import kotlinx.coroutines.Dispatchers
@@ -75,22 +81,37 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ListScreen(activity: MainActivity, all: List<HttpExchange>, running: Boolean, onOpen: (Long) -> Unit) {
+fun ListScreen(
+    activity: MainActivity,
+    all: List<HttpExchange>,
+    running: Boolean,
+    query: String,
+    onQuery: (String) -> Unit,
+    type: ResourceType,
+    onType: (ResourceType) -> Unit,
+    onOpen: (Long) -> Unit,
+    onNavigate: (Screen) -> Unit,
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var query by rememberSaveable { mutableStateOf("") }
-    var chromeOnly by rememberSaveable { mutableStateOf(true) }
+    var chromeOnly by remember { mutableStateOf(Settings.chromeOnly) }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmRegen by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
     val status by CaptureVpnService.status.collectAsState()
+    val paused by TrafficStore.paused.collectAsState()
 
-    val filtered = remember(all, query) {
+    // Tipo de cada requisição calculado uma vez por atualização da lista.
+    val types = remember(all) { all.associate { it.id to Classify.typeOf(it) } }
+    val counts = remember(all, types) {
+        ResourceType.values().associateWith { t ->
+            all.count { Classify.matches(it, t, types[it.id] ?: ResourceType.OTHER) }
+        }
+    }
+    val filtered = remember(all, query, type, types) {
         val q = query.trim()
-        val newestFirst = all.asReversed()
-        if (q.isEmpty()) newestFirst
-        else newestFirst.filter {
-            it.url.contains(q, ignoreCase = true) || it.method.equals(q, ignoreCase = true) ||
-                it.status?.toString() == q
+        all.asReversed().filter { e ->
+            Classify.matches(e, type, types[e.id] ?: ResourceType.OTHER) && (q.isEmpty() || matchesQuery(e, q))
         }
     }
 
@@ -113,20 +134,39 @@ fun ListScreen(activity: MainActivity, all: List<HttpExchange>, running: Boolean
             TopAppBar(
                 title = { Text("Captura") },
                 actions = {
-                    IconButton(onClick = { TrafficStore.clear() }) { Icon(Icons.Filled.Delete, "Limpar lista") }
+                    IconButton(onClick = { onNavigate(Screen.Composer(null)) }) {
+                        Icon(Icons.Filled.Add, "Nova requisição")
+                    }
+                    IconButton(onClick = { if (all.isNotEmpty()) confirmClear = true }) {
+                        Icon(Icons.Filled.Delete, "Limpar lista")
+                    }
                     Box {
                         IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, "Mais opções") }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(text = { Text("Exportar tudo em HAR") }, onClick = {
+                            DropdownMenuItem(
+                                text = { Text(if (paused) "Retomar gravação" else "Pausar gravação") },
+                                onClick = { menuOpen = false; TrafficStore.setPaused(!paused) }
+                            )
+                            DropdownMenuItem(text = { Text("Nova requisição") }, onClick = {
+                                menuOpen = false; onNavigate(Screen.Composer(null))
+                            })
+                            DropdownMenuItem(text = { Text("Regras de hosts") }, onClick = {
+                                menuOpen = false; onNavigate(Screen.Rules)
+                            })
+                            DropdownMenuItem(text = { Text("Estatísticas") }, onClick = {
+                                menuOpen = false; onNavigate(Screen.Stats)
+                            })
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Exportar lista filtrada em HAR") }, onClick = {
                                 menuOpen = false
-                                val snapshot = TrafficStore.items.value
+                                val snapshot = filtered.reversed()
                                 scope.launch {
                                     val ok = withContext(Dispatchers.IO) {
                                         val name = "captura_${System.currentTimeMillis()}.har"
                                         DownloadsSaver.save(ctx, name, "application/octet-stream",
                                             Exporters.toHar(snapshot).toByteArray())
                                     }
-                                    Toast.makeText(ctx, if (ok) "HAR salvo em Downloads" else "Falha ao exportar",
+                                    Toast.makeText(ctx, if (ok) "HAR salvo em Downloads (${snapshot.size} requisições)" else "Falha ao exportar",
                                         Toast.LENGTH_LONG).show()
                                 }
                             })
@@ -154,6 +194,23 @@ fun ListScreen(activity: MainActivity, all: List<HttpExchange>, running: Boolean
             contentPadding = PaddingValues(bottom = 96.dp)
         ) {
             item { CertificateCard(activity, onSave = { saveCa() }) }
+            if (paused) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Gravação pausada: o Chrome continua funcionando, mas nada novo entra na lista.",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            TextButton(onClick = { TrafficStore.setPaused(false) }) { Text("Retomar") }
+                        }
+                    }
+                }
+            }
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -169,21 +226,37 @@ fun ListScreen(activity: MainActivity, all: List<HttpExchange>, running: Boolean
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(checked = chromeOnly, onCheckedChange = { chromeOnly = it }, enabled = !running)
+                    Switch(
+                        checked = chromeOnly,
+                        onCheckedChange = { chromeOnly = it; Settings.chromeOnly = it },
+                        enabled = !running
+                    )
                 }
             }
             item {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = onQuery,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     singleLine = true,
-                    placeholder = { Text("Filtrar por URL, método ou status") },
+                    placeholder = { Text("Buscar em URL, status, headers, cookies") },
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     trailingIcon = {
-                        if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Clear, "Limpar") }
+                        if (query.isNotEmpty()) IconButton(onClick = { onQuery("") }) { Icon(Icons.Filled.Clear, "Limpar") }
                     }
                 )
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(ResourceType.values().toList(), key = { it.name }) { t ->
+                        FilterChip(
+                            selected = type == t,
+                            onClick = { onType(t) },
+                            label = { Text("${t.label} ${counts[t] ?: 0}") }
+                        )
+                    }
+                }
                 Text(
                     "${filtered.size} de ${all.size} requisições",
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -195,8 +268,11 @@ fun ListScreen(activity: MainActivity, all: List<HttpExchange>, running: Boolean
             if (filtered.isEmpty()) {
                 item {
                     Text(
-                        if (running) "Aguardando requisições… abra um site no Chrome."
-                        else "Toque em “Iniciar captura” e depois use o Chrome.",
+                        when {
+                            all.isNotEmpty() -> "Nada corresponde ao filtro."
+                            running -> "Aguardando requisições… abra um site no Chrome."
+                            else -> "Toque em “Iniciar captura” e depois use o Chrome."
+                        },
                         modifier = Modifier.fillMaxWidth().padding(32.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -204,6 +280,18 @@ fun ListScreen(activity: MainActivity, all: List<HttpExchange>, running: Boolean
             }
             items(filtered, key = { it.id }) { e -> ExchangeRow(e) { onOpen(e.id) } }
         }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Limpar a lista?") },
+            text = { Text("As ${all.size} requisições capturadas serão apagadas.") },
+            confirmButton = {
+                TextButton(onClick = { confirmClear = false; TrafficStore.clear() }) { Text("Limpar") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancelar") } }
+        )
     }
 
     if (confirmRegen) {
@@ -224,6 +312,18 @@ fun ListScreen(activity: MainActivity, all: List<HttpExchange>, running: Boolean
             dismissButton = { TextButton(onClick = { confirmRegen = false }) { Text("Cancelar") } }
         )
     }
+}
+
+/** Busca em URL, método, status, marcador, valores de headers (inclui cookies) e erro. */
+private fun matchesQuery(e: HttpExchange, q: String): Boolean {
+    if (e.url.contains(q, ignoreCase = true)) return true
+    if (e.method.equals(q, ignoreCase = true)) return true
+    if (e.status?.toString() == q) return true
+    if (e.tag?.contains(q, ignoreCase = true) == true) return true
+    if (e.error?.contains(q, ignoreCase = true) == true) return true
+    if (e.requestHeaders.any { it.second.contains(q, ignoreCase = true) || it.first.equals(q, ignoreCase = true) }) return true
+    if (e.responseHeaders.any { it.second.contains(q, ignoreCase = true) || it.first.equals(q, ignoreCase = true) }) return true
+    return false
 }
 
 @Composable
@@ -309,6 +409,18 @@ private fun ExchangeRow(e: HttpExchange, onClick: () -> Unit) {
             )
             Spacer(Modifier.size(4.dp))
             Text(statusText(e), color = statusColor(e), fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            e.tag?.let { tag ->
+                Spacer(Modifier.size(4.dp))
+                Text(
+                    tag,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.tertiaryContainer, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
         }
         Column(Modifier.weight(1f)) {
             Text(

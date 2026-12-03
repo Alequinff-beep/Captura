@@ -15,7 +15,20 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import com.captura.app.data.Replayer
+import com.captura.app.data.Settings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -58,11 +71,36 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DetailScreen(e: HttpExchange, onBack: () -> Unit) {
+fun DetailScreen(
+    e: HttpExchange,
+    onBack: () -> Unit,
+    onOpenExchange: (Long) -> Unit,
+    onEdit: () -> Unit,
+    onFilterHost: (String) -> Unit,
+) {
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var copyMenuOpen by remember { mutableStateOf(false) }
     val tabs = listOf("Geral", "Requisição", "Resposta", "Cookies")
+    val canReplay = Replayer.canReplay(e)
+
+    fun copy(label: String, text: String) {
+        clipboard.setText(AnnotatedString(text))
+        Toast.makeText(ctx, "$label copiado", Toast.LENGTH_SHORT).show()
+    }
+
+    fun replay() {
+        Toast.makeText(ctx, "Reenviando…", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            val id = withContext(Dispatchers.IO) {
+                Replayer.send(e.method, e.url, e.requestHeaders, e.requestBody, "Repetida")
+            }
+            onOpenExchange(id)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -77,12 +115,60 @@ fun DetailScreen(e: HttpExchange, onBack: () -> Unit) {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar") }
                 },
                 actions = {
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(Exporters.toCurl(e)))
-                        Toast.makeText(ctx, "cURL copiado", Toast.LENGTH_SHORT).show()
-                    }) { Text("cURL") }
-                    IconButton(onClick = { shareText(ctx, "${e.method} ${e.url}", Exporters.toText(e)) }) {
-                        Icon(Icons.Filled.Share, "Compartilhar")
+                    if (canReplay) {
+                        IconButton(onClick = { replay() }) { Icon(Icons.Filled.Refresh, "Repetir requisição") }
+                        IconButton(onClick = onEdit) { Icon(Icons.Filled.Edit, "Editar e reenviar") }
+                    }
+                    Box {
+                        IconButton(onClick = { copyMenuOpen = true }) { Icon(Icons.Filled.Share, "Copiar e compartilhar") }
+                        DropdownMenu(expanded = copyMenuOpen, onDismissRequest = { copyMenuOpen = false }) {
+                            DropdownMenuItem(text = { Text("Copiar URL") }, onClick = {
+                                copyMenuOpen = false; copy("URL", e.url)
+                            })
+                            DropdownMenuItem(text = { Text("Copiar como cURL") }, onClick = {
+                                copyMenuOpen = false; copy("cURL", Exporters.toCurl(e))
+                            })
+                            DropdownMenuItem(text = { Text("Copiar como fetch (JavaScript)") }, onClick = {
+                                copyMenuOpen = false; copy("fetch", Exporters.toFetch(e))
+                            })
+                            DropdownMenuItem(text = { Text("Copiar como Python (requests)") }, onClick = {
+                                copyMenuOpen = false; copy("Código Python", Exporters.toPython(e))
+                            })
+                            DropdownMenuItem(text = { Text("Copiar requisição HTTP bruta") }, onClick = {
+                                copyMenuOpen = false; copy("Requisição", Exporters.toRawRequest(e))
+                            })
+                            DropdownMenuItem(text = { Text("Copiar resposta HTTP bruta") }, onClick = {
+                                copyMenuOpen = false; copy("Resposta", Exporters.toRawResponse(e))
+                            })
+                            DropdownMenuItem(text = { Text("Copiar corpo da resposta") }, onClick = {
+                                copyMenuOpen = false; copy("Corpo", Exporters.responseBodyText(e))
+                            })
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Compartilhar tudo") }, onClick = {
+                                copyMenuOpen = false
+                                shareText(ctx, "${e.method} ${e.url}", Exporters.toText(e))
+                            })
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, "Mais opções") }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(text = { Text("Mostrar só ${e.host}") }, onClick = {
+                                menuOpen = false; onFilterHost(e.host)
+                            })
+                            DropdownMenuItem(text = { Text("Bloquear ${e.host}") }, onClick = {
+                                menuOpen = false
+                                val added = Settings.addBlocked(e.host)
+                                Toast.makeText(ctx, if (added) "Bloqueado. Veja em Regras de hosts." else "Esse host já está nas regras",
+                                    Toast.LENGTH_LONG).show()
+                            })
+                            DropdownMenuItem(text = { Text("Não descriptografar ${e.host}") }, onClick = {
+                                menuOpen = false
+                                val added = Settings.addBypass(e.host)
+                                Toast.makeText(ctx, if (added) "O HTTPS desse host vai passar direto" else "Esse host já está nas regras",
+                                    Toast.LENGTH_LONG).show()
+                            })
+                        }
                     }
                 }
             )
@@ -117,6 +203,7 @@ fun DetailScreen(e: HttpExchange, onBack: () -> Unit) {
 private fun OverviewTab(e: HttpExchange) {
     KV("URL", e.url)
     KV("Método", e.method)
+    e.tag?.let { KV("Marcador", it) }
     KV("Status", e.status?.let { "$it ${e.statusMessage}" } ?: if (e.error != null) "Falhou" else "Aguardando…")
     e.error?.let { KV("Erro", it, isError = true) }
     KV("Host", e.host)

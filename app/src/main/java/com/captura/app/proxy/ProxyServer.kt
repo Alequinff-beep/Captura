@@ -3,6 +3,7 @@ package com.captura.app.proxy
 import android.util.Log
 import com.captura.app.cert.CertManager
 import com.captura.app.data.HttpExchange
+import com.captura.app.data.Settings
 import com.captura.app.data.TrafficStore
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -128,8 +129,18 @@ class ProxyServer(private val port: Int) {
         }
         if (parts[0].equals("CONNECT", ignoreCase = true)) {
             val (host, port) = HttpIO.splitHostPort(parts[1], 443)
+            if (Settings.isBlocked(host)) {
+                recordBlocked("CONNECT", "https://$host:$port", host, "")
+                rawOut.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                rawOut.flush()
+                return
+            }
             rawOut.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.US_ASCII))
             rawOut.flush()
+            if (Settings.isBypassed(host)) {
+                tunnelRaw(rawIn, rawOut, host, port)
+                return
+            }
             if (port == 80) {
                 serveLoop(BufferedInputStream(rawIn), BufferedOutputStream(rawOut), "http", host, port, null)
                 return
@@ -191,6 +202,12 @@ class ProxyServer(private val port: Int) {
         val keepAlive = !version.equals("HTTP/1.0", ignoreCase = true) &&
             head.header("Connection")?.contains("close", ignoreCase = true) != true &&
             head.header("Proxy-Connection")?.contains("close", ignoreCase = true) != true
+
+        if (Settings.isBlocked(httpUrl.host)) {
+            recordBlocked(method, displayUrl, httpUrl.host, pathOf(httpUrl), head.headers, version)
+            HttpIO.writeSimpleResponse(out, 403, "Forbidden", "Bloqueado pelo app Captura")
+            return false
+        }
 
         val isUpgrade = head.header("Upgrade") != null &&
             head.header("Connection")?.contains("upgrade", ignoreCase = true) == true
@@ -431,6 +448,65 @@ class ProxyServer(private val port: Int) {
         } catch (_: IOException) {
         }
         return total
+    }
+
+    private fun recordBlocked(
+        method: String, url: String, host: String, path: String,
+        headers: List<Pair<String, String>> = emptyList(), version: String = "HTTP/1.1"
+    ) {
+        TrafficStore.add(
+            HttpExchange(
+                id = TrafficStore.nextId(), startedAt = System.currentTimeMillis(), method = method,
+                url = url, scheme = if (url.startsWith("https")) "https" else "http", host = host, path = path,
+                requestProtocol = version, requestHeaders = headers, status = 403, statusMessage = "Forbidden",
+                durationMs = 0, tag = "Bloqueada",
+                remoteNote = "Host na lista de bloqueio: o app respondeu 403 e nada foi enviado ao servidor."
+            )
+        )
+    }
+
+    /** Host na lista "não descriptografar": repassa os bytes do TLS sem ler o conteúdo. */
+    private fun tunnelRaw(clientIn: InputStream, clientOut: OutputStream, host: String, port: Int) {
+        val id = TrafficStore.nextId()
+        TrafficStore.add(
+            HttpExchange(
+                id = id, startedAt = System.currentTimeMillis(), method = "CONNECT",
+                url = "https://$host:$port", scheme = "https", host = host, path = "",
+                requestProtocol = "HTTP/1.1", requestHeaders = emptyList(), tag = "Túnel",
+                remoteNote = "Host na lista \"não descriptografar\": o tráfego passa direto, sem leitura."
+            )
+        )
+        val startNs = System.nanoTime()
+        val upstream = Socket()
+        try {
+            upstream.connect(InetSocketAddress(host, port), 20_000)
+        } catch (e: Exception) {
+            fail(id, startNs, "Falha ao conectar em $host:$port: ${e.message}")
+            closeQuietly(upstream)
+            return
+        }
+        openSockets.add(upstream)
+        try {
+            TrafficStore.update(id) {
+                it.copy(status = 200, statusMessage = "Connection Established", durationMs = elapsed(startNs))
+            }
+            val upOut = upstream.getOutputStream()
+            Thread({
+                pipe(clientIn, upOut)
+                closeQuietly(upstream)
+            }, "captura-tunnel").start()
+            val received = pipe(upstream.getInputStream(), clientOut)
+            TrafficStore.update(id) {
+                it.copy(
+                    responseBodySize = received,
+                    remoteNote = "Host na lista \"não descriptografar\": o tráfego passou direto, sem leitura. " +
+                        "$received bytes recebidos do servidor."
+                )
+            }
+        } finally {
+            closeQuietly(upstream)
+            openSockets.remove(upstream)
+        }
     }
 
     private fun recordTlsFailure(host: String, port: Int, e: Exception) {

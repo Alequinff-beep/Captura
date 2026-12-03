@@ -28,6 +28,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.captura.app.CapturaApp
+import com.captura.app.data.ResourceType
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -139,16 +142,62 @@ fun AppRoot(activity: MainActivity) {
             }
         )
     }
-    var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val stack = remember { mutableStateListOf<Screen>(Screen.Home) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var type by rememberSaveable { mutableStateOf(ResourceType.ALL) }
     val all by TrafficStore.items.collectAsState()
     val running by CaptureVpnService.running.collectAsState()
-    val selected = selectedId?.let { id -> all.firstOrNull { it.id == id } }
-    if (selected != null) {
-        BackHandler { selectedId = null }
-        DetailScreen(selected, onBack = { selectedId = null })
-    } else {
-        ListScreen(activity, all, running, onOpen = { selectedId = it })
+
+    fun push(s: Screen) { stack.add(s) }
+    fun pop() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    fun home() { while (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    fun filterHost(host: String) { query = host; type = ResourceType.ALL; home() }
+
+    BackHandler(enabled = stack.size > 1) { pop() }
+
+    when (val screen = stack.last()) {
+        Screen.Home -> ListScreen(
+            activity = activity,
+            all = all,
+            running = running,
+            query = query,
+            onQuery = { query = it },
+            type = type,
+            onType = { type = it },
+            onOpen = { push(Screen.Detail(it)) },
+            onNavigate = { push(it) },
+        )
+        is Screen.Detail -> {
+            val idx = all.binarySearchBy(screen.id) { it.id }
+            if (idx < 0) {
+                LaunchedEffect(screen.id) { pop() }
+            } else {
+                DetailScreen(
+                    e = all[idx],
+                    onBack = { pop() },
+                    onOpenExchange = { push(Screen.Detail(it)) },
+                    onEdit = { push(Screen.Composer(screen.id)) },
+                    onFilterHost = { filterHost(it) },
+                )
+            }
+        }
+        is Screen.Composer -> ComposerScreen(
+            source = screen.sourceId?.let { TrafficStore.get(it) },
+            onBack = { pop() },
+            onSent = { id -> pop(); push(Screen.Detail(id)) },
+        )
+        Screen.Rules -> RulesScreen(onBack = { pop() })
+        Screen.Stats -> StatsScreen(all = all, onBack = { pop() }, onFilterHost = { filterHost(it) })
     }
+}
+
+/** Telas do app (pilha simples de navegação). */
+sealed interface Screen {
+    data object Home : Screen
+    data class Detail(val id: Long) : Screen
+    data class Composer(val sourceId: Long?) : Screen
+    data object Rules : Screen
+    data object Stats : Screen
 }
 
 @Composable

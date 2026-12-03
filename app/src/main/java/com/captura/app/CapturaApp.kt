@@ -16,6 +16,7 @@ class CapturaApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.captura.app.data.Settings.init(this)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {

@@ -12,8 +12,8 @@ android {
         applicationId = "com.captura.app"
         minSdk = 29          // Android 10+ (necessário para VpnService.Builder.setHttpProxy)
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {

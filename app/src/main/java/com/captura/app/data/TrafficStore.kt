@@ -29,6 +29,8 @@ data class HttpExchange(
     val remoteNote: String = "",
     val error: String? = null,
     val isWebSocket: Boolean = false,
+    /** Marcador exibido na lista: "Repetida", "Editada", "Bloqueada", "Túnel"… */
+    val tag: String? = null,
 ) {
     fun requestHeader(name: String): String? =
         requestHeaders.firstOrNull { it.first.equals(name, ignoreCase = true) }?.second
@@ -47,9 +49,22 @@ object TrafficStore {
     private val _items = MutableStateFlow<List<HttpExchange>>(emptyList())
     val items: StateFlow<List<HttpExchange>> = _items
 
+    private val _paused = MutableStateFlow(false)
+    /** Gravação pausada: o tráfego continua passando, mas não entra na lista. */
+    val paused: StateFlow<Boolean> = _paused
+
+    fun setPaused(value: Boolean) { _paused.value = value }
+
     fun nextId(): Long = ids.incrementAndGet()
 
-    fun add(e: HttpExchange) = synchronized(this) {
+    fun get(id: Long): HttpExchange? {
+        val list = _items.value
+        val idx = list.binarySearchBy(id) { it.id }
+        return if (idx >= 0) list[idx] else null
+    }
+
+    fun add(e: HttpExchange, force: Boolean = false) = synchronized(this) {
+        if (_paused.value && !force) return@synchronized
         val list = _items.value
         val trimmed = if (list.size >= MAX_ITEMS) list.drop(list.size - MAX_ITEMS + 1) else list
         _items.value = trimmed + e
