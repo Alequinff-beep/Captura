@@ -13,6 +13,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.captura.app.CapturaApp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -66,21 +81,64 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startCapture() {
-        startService(
-            Intent(this, CaptureVpnService::class.java)
-                .setAction(CaptureVpnService.ACTION_START)
-                .putExtra(CaptureVpnService.EXTRA_CHROME_ONLY, pendingChromeOnly)
-        )
-        Toast.makeText(this, "Captura iniciada. Se o Chrome já estava aberto, feche e abra de novo.", Toast.LENGTH_LONG).show()
+        try {
+            startService(
+                Intent(this, CaptureVpnService::class.java)
+                    .setAction(CaptureVpnService.ACTION_START)
+                    .putExtra(CaptureVpnService.EXTRA_CHROME_ONLY, pendingChromeOnly)
+            )
+            Toast.makeText(this, "Captura iniciada. Se o Chrome já estava aberto, feche e abra de novo.", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Não foi possível iniciar: ${e.message}", Toast.LENGTH_LONG).show()
+        }
     }
 
     fun stopCapture() {
-        startService(Intent(this, CaptureVpnService::class.java).setAction(CaptureVpnService.ACTION_STOP))
+        try {
+            startService(Intent(this, CaptureVpnService::class.java).setAction(CaptureVpnService.ACTION_STOP))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Não foi possível parar: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Erro salvo da última vez que o app fechou sozinho (ou null). */
+    fun readLastCrash(): String? = try {
+        val f = CapturaApp.crashFile(application)
+        if (f.exists()) f.readText() else null
+    } catch (_: Exception) {
+        null
+    }
+
+    fun clearLastCrash() {
+        try { CapturaApp.crashFile(application).delete() } catch (_: Exception) { }
     }
 }
 
 @Composable
 fun AppRoot(activity: MainActivity) {
+    var crash by remember { mutableStateOf(activity.readLastCrash()) }
+    val clipboard = LocalClipboardManager.current
+    crash?.let { text ->
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("O app fechou da última vez") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text("Copie o erro abaixo e mande para quem está desenvolvendo o app:")
+                    Text(text, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(text))
+                    Toast.makeText(activity, "Erro copiado", Toast.LENGTH_SHORT).show()
+                }) { Text("Copiar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { activity.clearLastCrash(); crash = null }) { Text("Fechar") }
+            }
+        )
+    }
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
     val all by TrafficStore.items.collectAsState()
     val running by CaptureVpnService.running.collectAsState()

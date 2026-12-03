@@ -260,7 +260,7 @@ private fun BodyBlock(raw: ByteArray, totalSize: Long, truncated: Boolean, conte
     Spacer(Modifier.size(6.dp))
 
     if (BodyDecoder.isImage(contentType)) {
-        val bmp = remember(decoded) { BitmapFactory.decodeByteArray(decoded, 0, decoded.size) }
+        val bmp = remember(decoded) { decodeScaled(decoded) }
         if (bmp != null) {
             Image(
                 bmp.asImageBitmap(), contentDescription = null,
@@ -272,12 +272,30 @@ private fun BodyBlock(raw: ByteArray, totalSize: Long, truncated: Boolean, conte
         }
     }
     val text = remember(decoded, contentType) {
-        if (BodyDecoder.isText(contentType, decoded)) {
-            val t = BodyDecoder.toText(decoded, contentType)
-            if (t.length > 300_000) t.take(300_000) + "\n… (exibição cortada; use Compartilhar para o restante)" else t
-        } else {
-            "[binário]\n" + BodyDecoder.hexDump(decoded)
+        try {
+            if (BodyDecoder.isText(contentType, decoded)) {
+                val t = BodyDecoder.toText(decoded, contentType)
+                if (t.length > 60_000) t.take(60_000) + "\n\n… (exibição cortada; use Compartilhar para ver o restante)" else t
+            } else {
+                "[binário]\n" + BodyDecoder.hexDump(decoded, 2048)
+            }
+        } catch (e: Throwable) {
+            "(não foi possível exibir o corpo: ${e.message})"
         }
     }
-    Text(text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
+    // Blocos menores renderizam muito mais rápido que um Text gigante.
+    text.chunked(4000).forEach { part ->
+        Text(part, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
+    }
+}
+
+/** Decodifica a imagem reduzida (evita falta de memória com imagens grandes). */
+private fun decodeScaled(bytes: ByteArray): android.graphics.Bitmap? = try {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) sample *= 2
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+} catch (_: Throwable) {
+    null
 }

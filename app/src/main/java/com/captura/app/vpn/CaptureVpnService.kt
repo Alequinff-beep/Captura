@@ -50,19 +50,37 @@ class CaptureVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            shutdown()
-            stopSelf()
+            _running.value = false
+            _status.value = ""
+            try {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            } catch (_: Exception) {
+            }
+            // Fechar sockets TLS faz I/O de rede: nunca na thread principal (o Android encerra o app).
+            Thread({
+                closeResources()
+                stopSelf()
+            }, "captura-stop").start()
             return START_NOT_STICKY
         }
         val chromeOnly = intent?.getBooleanExtra(EXTRA_CHROME_ONLY, true) ?: true
-        goForeground(chromeOnly)
+        try {
+            goForeground(chromeOnly)
+        } catch (e: Exception) {
+            Log.e(TAG, "falha ao exibir notificação", e)
+        }
         Thread({
             try {
                 startCapture(chromeOnly)
             } catch (e: Exception) {
                 Log.e(TAG, "falha ao iniciar", e)
                 _status.value = "Erro ao iniciar: ${e.message}"
-                shutdown()
+                closeResources()
+                _running.value = false
+                try {
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                } catch (_: Exception) {
+                }
                 stopSelf()
             }
         }, "captura-start").start()
@@ -133,24 +151,30 @@ class CaptureVpnService : VpnService() {
     private fun closeResources() {
         try { tun?.close() } catch (_: Exception) { }
         tun = null
-        proxy?.stop()
+        try { proxy?.stop() } catch (e: Exception) { Log.w(TAG, "erro ao parar proxy", e) }
         proxy = null
     }
 
-    private fun shutdown() {
-        closeResources()
-        _running.value = false
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    /** Fecha tudo fora da thread principal. */
+    private fun closeInBackground() {
+        Thread({ closeResources() }, "captura-close").start()
     }
 
     override fun onRevoke() {
-        shutdown()
-        super.onRevoke()
+        // Outra VPN foi ligada ou o usuário desligou pelo sistema.
+        _running.value = false
+        _status.value = ""
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
+        closeInBackground()
+        stopSelf()
     }
 
     override fun onDestroy() {
-        closeResources()
         _running.value = false
+        closeInBackground()
         super.onDestroy()
     }
 }

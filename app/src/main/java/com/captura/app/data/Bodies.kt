@@ -64,7 +64,8 @@ object BodyDecoder {
     fun toText(bytes: ByteArray, contentType: String?): String {
         val s = String(bytes, charset(contentType))
         val t = s.trim()
-        if (t.startsWith("{") || t.startsWith("[")) {
+        // JSON muito grande não é reformatado (seria lento demais no celular).
+        if (bytes.size <= 512 * 1024 && (t.startsWith("{") || t.startsWith("["))) {
             try {
                 val pretty = if (t.startsWith("{")) JSONObject(t).toString(2) else JSONArray(t).toString(2)
                 return pretty.replace("\\/", "/")

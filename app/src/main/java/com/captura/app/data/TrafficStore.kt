@@ -56,7 +56,13 @@ object TrafficStore {
     }
 
     fun update(id: Long, transform: (HttpExchange) -> HttpExchange) = synchronized(this) {
-        _items.value = _items.value.map { if (it.id == id) transform(it) else it }
+        val list = _items.value
+        // Os ids são crescentes: busca binária em vez de percorrer a lista toda.
+        val idx = list.binarySearchBy(id) { it.id }
+        if (idx < 0) return@synchronized
+        val copy = ArrayList(list)
+        copy[idx] = try { transform(list[idx]) } catch (_: Exception) { list[idx] }
+        _items.value = copy
     }
 
     fun clear() = synchronized(this) { _items.value = emptyList() }
