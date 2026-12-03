@@ -1,0 +1,63 @@
+package com.captura.app.data
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.util.concurrent.atomic.AtomicLong
+
+/** Uma requisição capturada e sua resposta. */
+data class HttpExchange(
+    val id: Long,
+    val startedAt: Long,
+    val method: String,
+    val url: String,
+    val scheme: String,
+    val host: String,
+    val path: String,
+    val requestProtocol: String,
+    val requestHeaders: List<Pair<String, String>>,
+    val requestBody: ByteArray = ByteArray(0),
+    val requestBodySize: Long = 0,
+    val status: Int? = null,
+    val statusMessage: String = "",
+    val responseProtocol: String = "",
+    val responseHeaders: List<Pair<String, String>> = emptyList(),
+    val responseBody: ByteArray = ByteArray(0),
+    val responseBodySize: Long = 0,
+    val responseBodyTruncated: Boolean = false,
+    val durationMs: Long? = null,
+    val tlsInfo: String = "",
+    val remoteNote: String = "",
+    val error: String? = null,
+    val isWebSocket: Boolean = false,
+) {
+    fun requestHeader(name: String): String? =
+        requestHeaders.firstOrNull { it.first.equals(name, ignoreCase = true) }?.second
+
+    fun responseHeader(name: String): String? =
+        responseHeaders.firstOrNull { it.first.equals(name, ignoreCase = true) }?.second
+
+    // Igualdade por identidade: cada atualização cria um objeto novo (bom para o Compose).
+    override fun equals(other: Any?): Boolean = this === other
+    override fun hashCode(): Int = id.hashCode()
+}
+
+object TrafficStore {
+    private const val MAX_ITEMS = 3000
+    private val ids = AtomicLong(0)
+    private val _items = MutableStateFlow<List<HttpExchange>>(emptyList())
+    val items: StateFlow<List<HttpExchange>> = _items
+
+    fun nextId(): Long = ids.incrementAndGet()
+
+    fun add(e: HttpExchange) = synchronized(this) {
+        val list = _items.value
+        val trimmed = if (list.size >= MAX_ITEMS) list.drop(list.size - MAX_ITEMS + 1) else list
+        _items.value = trimmed + e
+    }
+
+    fun update(id: Long, transform: (HttpExchange) -> HttpExchange) = synchronized(this) {
+        _items.value = _items.value.map { if (it.id == id) transform(it) else it }
+    }
+
+    fun clear() = synchronized(this) { _items.value = emptyList() }
+}
